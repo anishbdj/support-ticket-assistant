@@ -1,0 +1,11 @@
+ticket_id,title,category,priority,status,description,related_sop
+TKT-1001,Cannot sign in after password expired,Access,High,Open,User says password expired yesterday and now the account shows locked after three wrong attempts.,SOP-01
+TKT-1002,VPN drops every 10 minutes from home,Network,High,Open,User works from home. VPN connects then drops every 10 minutes and internal apps stop opening.,SOP-02
+TKT-1003,Printer on 3rd floor shows offline,Printing,Medium,Open,Print jobs sit in the queue. Printer display looks normal but laptop shows offline.,SOP-03
+TKT-1004,Outlook not receiving new emails,Email,High,In Progress,New mail arrives on phone but not in Outlook on the laptop. Outlook status shows Connected.,SOP-04
+TKT-1005,Laptop very slow after Windows update,Hardware,Medium,Open,Laptop takes 15 minutes to start since yesterday's update and Teams freezes.,SOP-05
+TKT-1006,Need password reset for new joiner,Access,Low,Open,New joiner cannot sign in on first day. Temporary password was never shared.,SOP-01
+TKT-1007,VPN authentication failed,Network,High,In Progress,User can open webmail with the same password but VPN says authentication failed.,SOP-02
+TKT-1008,Shared mailbox missing from Outlook,Email,Medium,Open,Shared mailbox for the support team disappeared from Outlook after the user's project changed.,SOP-04
+TKT-1009,Disk almost full warning,Hardware,Low,Open,Laptop shows disk almost full warning and Outlook will not download attachments.,SOP-05
+TKT-1010,Print from PowerPoint fails only,Printing,Low,Open,User can print a test page and Word documents but nothing prints from PowerPoint.,SOP-03
