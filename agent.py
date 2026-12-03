@@ -1,18 +1,29 @@
 """Day 2 — Agent: Support Ticket Intelligence Assistant.
+INSURANCE version (Canada, non-life / title insurance).
 
 Day 1 (app.py) could only answer from the SOPs.
 Day 2 adds two tools, and the agent picks which tool to use:
 
-  Tool A — SOP search (same RAG as Day 1)
-  Tool B — SQL on tickets.db (the 10 synthetic tickets)
+  Tool A — SOP search (same RAG as Day 1, now from sops.csv)
+  Tool B — SQL on tickets.db (the 100 insurance tickets)
   Plus — Triage: read a new ticket text and suggest
            category, priority, related SOP, and a draft reply.
 
 How to run (in the Codespace, from the repo root):
     python load_tickets.py          # first, if tickets.db does not exist yet
-    python agent.py --question "How many High priority Network tickets are Open?"
-    python agent.py --triage "My VPN drops every 10 minutes from home"
+    python agent.py --question "How many High priority Claims tickets are Open?"
+    python agent.py --triage "My home policy renewal was not generated"
     python agent.py                 # interactive: type a question, or exit
+
+What changed from the IT-support version:
+- SOPs come from sops.csv (100 SOPs, 200 scenarios), not sops/*.md.
+  Each SOP's scenarios are grouped into one document, then split into
+  800-character chunks with 100 overlap — the splitter is KEPT, for learning.
+- tickets.csv has a product_line column; related_sop is SOP-001..SOP-100.
+- Categories are now insurance categories (Claims, Underwriting,
+  Policy Issuance, Endorsements, Billing, Documents, Portal,
+  Integration, Renewals, Cancellations).
+- The SELECT-only SQL guardrail is UNCHANGED.
 
 High-level concepts used here (what / why, no deep theory yet):
 - Agent = the LLM decides which tool to use, then uses it.
@@ -26,6 +37,7 @@ High-level concepts used here (what / why, no deep theory yet):
 """
 
 import argparse
+import csv
 import os
 import re
 import sqlite3
@@ -42,21 +54,24 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "models/gemini-embedding-001"
 
 HERE = Path(__file__).parent
-SOPS_DIR = HERE / "sops"
+SOPS_CSV = HERE / "sops.csv"
+FAISS_INDEX_DIR = HERE / "faiss_index"
 DB_PATH = HERE / "tickets.db"
 
 # The tickets table, exactly as load_tickets.py creates it.
 # The LLM is only ever shown this schema — never the whole database.
 TABLE_SCHEMA = """Table: tickets
-Columns: ticket_id, title, category, priority, status, description, related_sop
-Categories: Access, Network, Printing, Email, Hardware
+Columns: ticket_id, title, category, priority, status, description, related_sop, product_line
+Categories: Policy Issuance, Underwriting, Claims, Endorsements, Billing, Documents, Portal, Integration, Renewals, Cancellations
 Priorities: High, Medium, Low
-Statuses: Open, In Progress
+Statuses: Open, In Progress, Resolved, Closed
+Product lines: Title Insurance - Residential, Title Insurance - Commercial, Home Insurance, Condo and Tenant Insurance, Auto Insurance, Commercial Property Insurance, General Liability Insurance, Cross-Product - Policy Administration
+Related SOP: SOP-001 to SOP-100
 """
 
-SOP_SYSTEM_PROMPT = """You are a support assistant. Answer ONLY from the SOP text given below.
+SOP_SYSTEM_PROMPT = """You are a support assistant for a Canadian insurance application. Answer ONLY from the SOP text given below.
 - If the SOPs contain the answer, give the steps in short plain words.
-- Always end with: Source: <the SOP file name, e.g. SOP-01-password-reset.md>
+- Always end with: Source: <the SOP id and title, e.g. SOP-042 — Owner Policy Not Issuing After Closing>
 - If the SOPs do NOT contain the answer, say exactly:
   "Not found in the SOPs — please raise a ticket."
   and do not guess.
@@ -79,11 +94,11 @@ Rules:
 Question: {question}
 """
 
-TRIAGE_SYSTEM_PROMPT = """You are a support ticket triage assistant.
+TRIAGE_SYSTEM_PROMPT = """You are a support ticket triage assistant for a Canadian insurance application.
 Read the new ticket text below and answer in exactly this format, one line each:
-Category: <one of Access, Network, Printing, Email, Hardware>
+Category: <one of Policy Issuance, Underwriting, Claims, Endorsements, Billing, Documents, Portal, Integration, Renewals, Cancellations>
 Priority: <one of High, Medium, Low>
-Related SOP: <one of SOP-01, SOP-02, SOP-03, SOP-04, SOP-05, or None>
+Related SOP: <one of SOP-001 to SOP-100 with its title, or None>
 Draft reply: <one short polite reply, asking for any missing detail, never promising a fix time>
 
 Ticket text: {text}
@@ -91,17 +106,32 @@ Ticket text: {text}
 
 
 def load_sop_documents():
-    """Read every .md file in sops/; keep the file name as the source."""
-    docs = []
-    for path in sorted(SOPS_DIR.glob("*.md")):
-        docs.append({"source": path.name, "text": path.read_text(encoding="utf-8")})
-    if not docs:
-        raise SystemExit(f"No SOP files found in {SOPS_DIR}")
-    return docs
+    """Read sops.csv and group rows by sop_id into one document per SOP."""
+    grouped = {}
+    with open(SOPS_CSV, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            source = f"{row['sop_id']} — {row['sop_title']}"
+            scenario = (
+                f"Scenario: {row['scenario_title']} | "
+                f"Trigger: {row['symptom_or_trigger']} | "
+                f"Cause: {row['cause_or_context']} | "
+                f"Steps: {row['steps']} | "
+                f"Do not: {row['do_not']} | "
+                f"Resolved when: {row['resolution_criteria']}"
+            )
+            if source not in grouped:
+                grouped[source] = (
+                    f"{source} | Product: {row['product_line']} | "
+                    f"Category: {row['category']}\n"
+                )
+            grouped[source] += scenario + "\n"
+    if not grouped:
+        raise SystemExit(f"No SOP rows found in {SOPS_CSV}")
+    return [{"source": s, "text": t} for s, t in grouped.items()]
 
 
 def build_sop_retriever():
-    """Same RAG index as Day 1: chunk, embed, FAISS, top 3 chunks."""
+    """Same RAG index as Day 1: group, chunk, embed, FAISS, top 3 chunks."""
     docs = load_sop_documents()
     splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
     texts, metadatas = [], []
@@ -110,7 +140,19 @@ def build_sop_retriever():
             texts.append(chunk)
             metadatas.append({"source": doc["source"]})
     embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
-    store = FAISS.from_texts(texts, embeddings, metadatas=metadatas)
+    # Load the saved FAISS index — do NOT embed here.
+    # Embedding ~200 chunks at once hits Gemini's free-tier limit of
+    # 100 embedding requests per minute (429 error). The index is built
+    # ONCE, in small batches, by build_index.py — run that first.
+    if not FAISS_INDEX_DIR.exists():
+        raise SystemExit(
+            "Saved FAISS index not found. Build it first (takes ~3 minutes):\n"
+            "    python build_index.py\n"
+            "Then run agent.py again."
+        )
+    store = FAISS.load_local(
+        str(FAISS_INDEX_DIR), embeddings, allow_dangerous_deserialization=True
+    )
     return store.as_retriever(search_kwargs={"k": 3})
 
 
@@ -135,7 +177,7 @@ def route_question(llm, question):
     prompt = ChatPromptTemplate.from_template(
         "Decide which tool answers this support question.\n"
         "Answer with exactly one word, nothing else.\n"
-        "- sop: the question asks HOW to do something (steps, fix, reset, setup)\n"
+        "- sop: the question asks HOW to do something (steps, fix, issue, process)\n"
         "- tickets: the question asks ABOUT existing tickets (how many, list, which ones)\n"
         "- triage: the question is a NEW problem being reported for the first time\n\n"
         "Question: {question}"
@@ -196,7 +238,7 @@ def triage_ticket(llm, text):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Day 2 agent — SOP + SQL + triage")
+    parser = argparse.ArgumentParser(description="Day 2 agent — SOP + SQL + triage (insurance version)")
     parser.add_argument("--question", help="Ask one question and exit")
     parser.add_argument("--triage", help="Triage one new ticket text and exit")
     args = parser.parse_args()
