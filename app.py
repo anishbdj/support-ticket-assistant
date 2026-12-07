@@ -15,12 +15,11 @@ Setup (in the Codespace, from the repo root):
 What changed from the IT-support version:
 - SOPs are no longer .md files in sops/. They are ONE csv file, sops.csv.
 - sops.csv has 100 SOPs (SOP-001..SOP-100), 2 scenario rows each = 200 rows.
-- The splitter is KEPT on purpose, for learning: rows are grouped by
-  sop_id into one document per SOP (both scenarios together), then that
-  document is split into 800-character chunks with 100 overlap — exactly
-  like Day 1. A single row alone would be too short to need splitting,
-  so grouping first is what makes chunking real again.
 - The citation is now "SOP-042 — <sop title>", not a .md file name.
+- Chunking lives in build_index.py, not here: it groups the rows by
+  sop_id, splits each grouped document into 800-character chunks with
+  100 overlap, embeds them, and saves the FAISS index to faiss_index/.
+  This file only LOADS that saved index — it never reads sops.csv.
 
 High-level concepts used here (what / why, no deep theory yet):
 - LLM = the brain that writes the answer.
@@ -30,7 +29,6 @@ High-level concepts used here (what / why, no deep theory yet):
 """
 
 import argparse
-import csv
 import os
 from pathlib import Path
 
@@ -40,7 +38,6 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # Model id Anish already tested (Gemini free tier).
 # If Google renames it, change this ONE line and nothing else.
@@ -48,7 +45,6 @@ MODEL_NAME = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "models/gemini-embedding-001"
 
 HERE = Path(__file__).parent
-SOPS_CSV = HERE / "sops.csv"
 FAISS_INDEX_DIR = HERE / "faiss_index"
 
 SYSTEM_PROMPT = """You are a support assistant for a Canadian insurance application. Answer ONLY from the SOP text given below.
@@ -65,37 +61,6 @@ Question: {question}
 """
 
 
-def load_sop_documents():
-    """Read sops.csv and group rows by sop_id into one document per SOP.
-
-    Returns a list of {"source": "SOP-042 — <title>", "text": "<both scenarios>"}.
-    The sop_id repeats across rows in the csv — that is expected: one SOP,
-    many scenarios. Grouping them first gives each document enough text
-    that splitting it (below) actually does something.
-    """
-    grouped = {}
-    with open(SOPS_CSV, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            source = f"{row['sop_id']} — {row['sop_title']}"
-            scenario = (
-                f"Scenario: {row['scenario_title']} | "
-                f"Trigger: {row['symptom_or_trigger']} | "
-                f"Cause: {row['cause_or_context']} | "
-                f"Steps: {row['steps']} | "
-                f"Do not: {row['do_not']} | "
-                f"Resolved when: {row['resolution_criteria']}"
-            )
-            if source not in grouped:
-                grouped[source] = (
-                    f"{source} | Product: {row['product_line']} | "
-                    f"Category: {row['category']}\n"
-                )
-            grouped[source] += scenario + "\n"
-    if not grouped:
-        raise SystemExit(f"No SOP rows found in {SOPS_CSV}")
-    return [{"source": s, "text": t} for s, t in grouped.items()]
-
-
 def build_chain():
     load_dotenv()
     if not os.getenv("GOOGLE_API_KEY"):
@@ -104,15 +69,8 @@ def build_chain():
             "(GOOGLE_API_KEY=your-key-here). The key is never committed — "
             ".env is git-ignored."
         )
-    # Chunking is KEPT: each SOP document (both scenarios together) is
-    # split into 800-character chunks with 100 overlap, like Day 1.
-    docs = load_sop_documents()
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
-    texts, metadatas = [], []
-    for doc in docs:
-        for chunk in splitter.split_text(doc["text"]):
-            texts.append(chunk)
-            metadatas.append({"source": doc["source"]})
+    # Chunking lives in build_index.py — this file only loads the index
+    # that build_index.py already built and saved.
     embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
     # Load the saved FAISS index — do NOT embed here.
     # Embedding ~200 chunks at once hits Gemini's free-tier limit of

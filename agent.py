@@ -17,8 +17,10 @@ How to run (in the Codespace, from the repo root):
 
 What changed from the IT-support version:
 - SOPs come from sops.csv (100 SOPs, 200 scenarios), not sops/*.md.
-  Each SOP's scenarios are grouped into one document, then split into
-  800-character chunks with 100 overlap — the splitter is KEPT, for learning.
+- Chunking lives in build_index.py, not here: it groups the rows by
+  sop_id, splits each grouped document into 800-character chunks with
+  100 overlap, embeds them, and saves the FAISS index to faiss_index/.
+  This file only LOADS that saved index — it never reads sops.csv.
 - tickets.csv has a product_line column; related_sop is SOP-001..SOP-100.
 - Categories are now insurance categories (Claims, Underwriting,
   Policy Issuance, Endorsements, Billing, Documents, Portal,
@@ -37,7 +39,6 @@ High-level concepts used here (what / why, no deep theory yet):
 """
 
 import argparse
-import csv
 import os
 import re
 import sqlite3
@@ -48,13 +49,11 @@ from langchain_community.vectorstores import FAISS
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "models/gemini-embedding-001"
 
 HERE = Path(__file__).parent
-SOPS_CSV = HERE / "sops.csv"
 FAISS_INDEX_DIR = HERE / "faiss_index"
 DB_PATH = HERE / "tickets.db"
 
@@ -105,40 +104,9 @@ Ticket text: {text}
 """
 
 
-def load_sop_documents():
-    """Read sops.csv and group rows by sop_id into one document per SOP."""
-    grouped = {}
-    with open(SOPS_CSV, newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            source = f"{row['sop_id']} — {row['sop_title']}"
-            scenario = (
-                f"Scenario: {row['scenario_title']} | "
-                f"Trigger: {row['symptom_or_trigger']} | "
-                f"Cause: {row['cause_or_context']} | "
-                f"Steps: {row['steps']} | "
-                f"Do not: {row['do_not']} | "
-                f"Resolved when: {row['resolution_criteria']}"
-            )
-            if source not in grouped:
-                grouped[source] = (
-                    f"{source} | Product: {row['product_line']} | "
-                    f"Category: {row['category']}\n"
-                )
-            grouped[source] += scenario + "\n"
-    if not grouped:
-        raise SystemExit(f"No SOP rows found in {SOPS_CSV}")
-    return [{"source": s, "text": t} for s, t in grouped.items()]
-
-
 def build_sop_retriever():
-    """Same RAG index as Day 1: group, chunk, embed, FAISS, top 3 chunks."""
-    docs = load_sop_documents()
-    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
-    texts, metadatas = [], []
-    for doc in docs:
-        for chunk in splitter.split_text(doc["text"]):
-            texts.append(chunk)
-            metadatas.append({"source": doc["source"]})
+    """Load the saved FAISS index (built by build_index.py) and return
+    a retriever for the top 3 chunks. Chunking lives in build_index.py."""
     embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
     # Load the saved FAISS index — do NOT embed here.
     # Embedding ~200 chunks at once hits Gemini's free-tier limit of
