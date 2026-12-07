@@ -3,10 +3,10 @@ from dotenv import load_dotenv
 
 load_dotenv()  # reads the keys from .env
 
-client = boto3.client("bedrock-runtime", region_name="us-east-1")
+client = boto3.client("bedrock-runtime", region_name="ap-southeast-2")
 
 response = client.converse(
-    modelId="us.anthropic.claude-sonnet-5-5",
+    modelId="au.anthropic.claude-sonnet-4-6",
     messages=[{"role": "user", "content": [{"text": "Say hello in one short sentence."}]}],
 )
 
