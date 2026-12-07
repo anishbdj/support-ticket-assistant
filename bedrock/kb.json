@@ -1,0 +1,9 @@
+{
+  "knowledgeBaseId": "NHAXBJ6U6M",
+  "dataSourceId": "OREINU5HTR",
+  "vectorBucket": "support-ticket-vectors-071026217471",
+  "indexName": "insurance-sops-titan-1024",
+  "indexArn": "arn:aws:s3vectors:ap-southeast-2:071026217471:bucket/support-ticket-vectors-071026217471/index/insurance-sops-titan-1024",
+  "roleArn": "arn:aws:iam::071026217471:role/BedrockInsuranceKbRole",
+  "region": "ap-southeast-2"
+}
